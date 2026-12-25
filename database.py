@@ -101,14 +101,29 @@ def clear_section_layout(bib_key: str):
 
 def get_connection():
     _ensure_dirs()
-    conn = sqlite3.connect(DB_PATH)
+    # timeout: with the phone server running, the desktop app and a phone can
+    # both want to write.  Wait for the other writer rather than failing.
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 10000")
     return conn
+
+
+def _enable_wal():
+    """Write-ahead logging, so the desktop app and the phone server can use
+    the one database at the same time without blocking each other."""
+    try:
+        conn = sqlite3.connect(DB_PATH, timeout=10.0)
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.close()
+    except sqlite3.Error:
+        pass            # a filesystem that can't do WAL still works, just serially
 
 
 def init_db():
     _ensure_dirs()
+    _enable_wal()
     try:
         backup_db()   # daily safety snapshot, taken before any migration runs
     except Exception:

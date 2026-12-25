@@ -36,6 +36,9 @@ a = Analysis(
         "pricecharting",
         "database",
         "catalogs",
+        # Phone access: imported lazily so the app starts without it.
+        "phone_server",
+        "phone_ui",
     ],
     hookspath=[],
     runtime_hooks=[],

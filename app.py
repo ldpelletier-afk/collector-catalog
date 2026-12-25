@@ -3967,6 +3967,133 @@ class DiscogsImportDialog(tk.Toplevel):
 
 # ── Main Application Window ───────────────────────────────────────────────────
 
+class PhoneAccessDialog(tk.Toplevel):
+    """Turn phone access on, and show what to type into the phone.
+
+    The server is off until it is switched on here, and it only listens on
+    the home network: the catalog never leaves this machine.
+    """
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.title("Phone Access")
+        self.configure(bg=C["main"])
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        self._build()
+        self._refresh()
+        self._centre(parent)
+
+    def _centre(self, parent):
+        self.update_idletasks()
+        px = parent.winfo_rootx() + parent.winfo_width() // 2
+        py = parent.winfo_rooty() + parent.winfo_height() // 2
+        self.geometry(f"+{px - self.winfo_width()//2}+{py - self.winfo_height()//2}")
+
+    def _build(self):
+        wrap = tk.Frame(self, bg=C["main"], padx=24, pady=18)
+        wrap.pack(fill="both", expand=True)
+
+        tk.Label(wrap, text="Use this catalog from your phone",
+                 bg=C["main"], fg=C["text"], font=_font(14, bold=True),
+                 anchor="w").pack(fill="x")
+        tk.Label(wrap,
+                 text="Browse and add books from your phone over your home "
+                      "Wi-Fi.\nThe phone reads and writes this same catalog — "
+                      "there is no second copy to keep in step.",
+                 bg=C["main"], fg=C["subtext"], font=_font(10),
+                 justify="left", anchor="w").pack(fill="x", pady=(4, 14))
+
+        self._status = tk.Label(wrap, text="", bg=C["main"], fg=C["subtext"],
+                                font=_font(11, bold=True), anchor="w")
+        self._status.pack(fill="x")
+
+        box = tk.Frame(wrap, bg=C["toolbar"], highlightthickness=1,
+                       highlightbackground=C["btn_border"], padx=16, pady=14)
+        box.pack(fill="x", pady=(10, 4))
+
+        tk.Label(box, text="On your phone, open", bg=C["toolbar"],
+                 fg=C["subtext"], font=_font(10), anchor="w").pack(fill="x")
+        self._url_var = tk.StringVar()
+        url = tk.Entry(box, textvariable=self._url_var, state="readonly",
+                       readonlybackground=C["toolbar"], fg=C["text"],
+                       font=_font(16, mono=True), relief="flat", bd=0,
+                       justify="center", highlightthickness=0)
+        url.pack(fill="x", pady=(2, 12))
+
+        tk.Label(box, text="and enter this PIN once", bg=C["toolbar"],
+                 fg=C["subtext"], font=_font(10), anchor="w").pack(fill="x")
+        self._pin_var = tk.StringVar()
+        pin = tk.Entry(box, textvariable=self._pin_var, state="readonly",
+                       readonlybackground=C["toolbar"], fg=C["text"],
+                       font=_font(20, mono=True), relief="flat", bd=0,
+                       justify="center", highlightthickness=0)
+        pin.pack(fill="x", pady=(2, 0))
+
+        tk.Label(wrap,
+                 text="Only devices on your Wi-Fi can reach it, and nothing "
+                      "goes over the internet.\nIn Safari, use Share → Add to "
+                      "Home Screen to keep it one tap away.",
+                 bg=C["main"], fg=C["subtext"], font=_font(9),
+                 justify="left", anchor="w").pack(fill="x", pady=(12, 0))
+
+        btns = tk.Frame(wrap, bg=C["main"])
+        btns.pack(fill="x", pady=(16, 0))
+        self._btn_toggle = FlatButton(btns, "Turn On", command=self._toggle,
+                                      kind="primary", padx=16)
+        self._btn_toggle.pack(side="left")
+        self._btn_pin = FlatButton(btns, "New PIN", command=self._new_pin,
+                                   kind="default", padx=12)
+        self._btn_pin.pack(side="left", padx=8)
+        FlatButton(btns, "Close", command=self.destroy,
+                   kind="default", padx=12).pack(side="right")
+
+    def _refresh(self):
+        srv = self.app.phone
+        if srv.running:
+            self._status.configure(text="Phone access is on.", fg=C["primary"])
+            self._url_var.set(srv.url)
+            self._pin_var.set(srv.pin)
+            self._btn_toggle.configure_text("Turn Off")
+        else:
+            self._status.configure(text="Phone access is off.",
+                                   fg=C["subtext"])
+            self._url_var.set("—")
+            self._pin_var.set("—")
+            self._btn_toggle.configure_text("Turn On")
+
+    def _toggle(self):
+        srv = self.app.phone
+        if srv.running:
+            srv.stop()
+        else:
+            try:
+                srv.start()
+            except OSError as exc:
+                messagebox.showerror(
+                    "Phone Access",
+                    f"Could not start the phone server:\n\n{exc}\n\n"
+                    "Another program may already be using that port.",
+                    parent=self)
+                return
+        self._refresh()
+        self.app._update_phone_status()
+
+    def _new_pin(self):
+        import phone_server
+        if not messagebox.askyesno(
+                "New PIN",
+                "Make a new PIN?\n\nPhones you have already paired will "
+                "have to be paired again.", parent=self):
+            return
+        new = phone_server.reset_pin()
+        if self.app.phone.running:
+            self.app.phone.pin = new
+        self._refresh()
+
+
 class CollectorCatalogApp:
     """Root application controller."""
 
@@ -3998,6 +4125,9 @@ class CollectorCatalogApp:
         self._search_query = ""
         self._fullscreen_var = tk.BooleanVar(value=False)
         self._normal_geometry = ""   # size to restore when leaving full screen
+
+        import phone_server
+        self.phone = phone_server.PhoneServer()   # off until switched on
 
         self._build_menu()
         self._build_toolbar()
@@ -4059,6 +4189,7 @@ class CollectorCatalogApp:
         fm.add_command(label="New Item\t⌘N", command=self._new_item_here)
         fm.add_command(label="New Item (Choose Category)…", command=self._new_item)
         fm.add_command(label="Add Books by ISBN…", command=self._new_books_by_isbn)
+        fm.add_command(label="Phone Access…", command=self._phone_access)
         fm.add_command(label="New Collection", command=self._new_collection)
         fm.add_separator()
         fm.add_command(label="Import .bib…", command=self._import_bib)
@@ -4312,6 +4443,19 @@ class CollectorCatalogApp:
         self.detail.load_item(item_id)
         self.detail.focus_first_field()
         self.sidebar.refresh()
+
+    def _phone_access(self):
+        dlg = PhoneAccessDialog(self.root, self)
+        self.root.wait_window(dlg)
+        self._update_phone_status()
+
+    def _update_phone_status(self):
+        """Say in the status bar when the phone can reach this catalog."""
+        if getattr(self, "phone", None) and self.phone.running:
+            self._status_var.set(f"Phone access on — {self.phone.url}")
+        else:
+            n = len(self.item_list._items)
+            self._status_var.set(f"{n} item{'s' if n != 1 else ''}")
 
     def _new_books_by_isbn(self):
         """File → Add Books by ISBN: straight into the loop, no type picker."""
@@ -4881,6 +5025,11 @@ class CollectorCatalogApp:
 
     def on_quit(self):
         self.detail.save_if_dirty()
+        try:
+            if getattr(self, "phone", None):
+                self.phone.stop()
+        except Exception:                                # noqa: BLE001
+            pass
         self.root.destroy()
 
     # ── Full screen ───────────────────────────────────────────────────────────

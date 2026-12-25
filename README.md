@@ -41,6 +41,26 @@ python3 main.py
 Your catalog database lives in `~/.collector_catalog/` (created on first
 run) and never touches this repo.
 
+## Using it from your phone
+
+The desktop app can serve the catalog to your phone over your home Wi-Fi.
+Both read and write the same database file, so there is one collection and
+nothing to keep in sync.
+
+1. On the Mac: **File → Phone Access… → Turn On**.
+2. On the phone, open the address it shows (e.g. `http://192.168.1.24:8765`)
+   and enter the 6-digit PIN once.
+3. In Safari, **Share → Add to Home Screen** makes it open like an app.
+
+From the phone you can search and browse the collection, add books by ISBN
+with the same rapid loop as the desktop (the box clears itself for the next
+one, duplicates are flagged, and a book that isn't found online can still be
+filed with just its ISBN), add entries by hand, and edit anything.
+
+The server is off until you switch it on, listens only on your home network,
+and is never reachable from the internet. The PIN keeps other devices on the
+same Wi-Fi out; **New PIN** revokes every phone that was paired before.
+
 ## Building a standalone app
 
 ```sh
