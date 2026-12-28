@@ -449,19 +449,25 @@ class Sidebar(tk.Frame):
             hdr, text="LIBRARIES", bg=C["sidebar"],
             fg=C["section_lbl"], font=_font(9, bold=True),
         ).pack(side="left")
-        # Right-aligned, right-most button shown last (pack side=right reverses).
+        # The label and three buttons need about 260px in one row, but the
+        # sidebar is rarely that wide — in one row "+ Library" and "+ Folder"
+        # were simply pushed off the edge and became unreachable.  Delete
+        # sits beside the label; the two add buttons get a row of their own.
         FlatButton(
             hdr, "Delete", command=self._delete_selected_library, kind="ghost",
             padx=8, pady=1,
         ).pack(side="right")
+
+        hdr2 = tk.Frame(self, bg=C["sidebar"])
+        hdr2.pack(fill="x", padx=8, pady=(0, 4))
         FlatButton(
-            hdr, "+ Folder", command=self._new_subfolder, kind="ghost",
+            hdr2, "+ Library", command=self._new_library, kind="ghost",
             padx=8, pady=1,
-        ).pack(side="right", padx=(0, 4))
+        ).pack(side="left")
         FlatButton(
-            hdr, "+ Library", command=self._new_library, kind="ghost",
+            hdr2, "+ Folder", command=self._new_subfolder, kind="ghost",
             padx=8, pady=1,
-        ).pack(side="right", padx=(0, 4))
+        ).pack(side="left", padx=(4, 0))
 
         tree_wrap = tk.Frame(self, bg=C["sidebar"])
         tree_wrap.pack(fill="both", expand=True, padx=6)
@@ -825,13 +831,19 @@ class ItemList(tk.Frame):
                 cid, text=label,
                 command=lambda c=cid: self._sort_by(c),
             )
-            self.tree.column(cid, width=width, minwidth=50, stretch=(cid == "title"))
+            self.tree.column(cid, width=width, minwidth=48,
+                             stretch=(cid == "title"))
 
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
-        hsb.grid(row=1, column=0, sticky="ew")
+        self._hsb = hsb
+        self._hsb_shown = False
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
+
+        # Re-fit the columns whenever the pane changes width.
+        self._fit_after = None
+        self.tree.bind("<Configure>", self._on_tree_configure)
 
         self.tree.tag_configure("odd",  background=C["stripe"])
         self.tree.tag_configure("even", background=C["main"])
@@ -910,6 +922,69 @@ class ItemList(tk.Frame):
         """Re-apply the alternating row shading after an out-of-order insert."""
         for i, iid in enumerate(self.tree.get_children()):
             self.tree.item(iid, tags=("even" if i % 2 == 0 else "odd",))
+
+    # Below these widths a column is doing more harm than good, and the
+    # space it costs is better given to the title.
+    DROP_TYPE_BELOW    = 560
+    DROP_YEAR_BELOW    = 440
+    DROP_CREATOR_BELOW = 300
+
+    def _on_tree_configure(self, _e=None):
+        if self._fit_after:
+            try:
+                self.after_cancel(self._fit_after)
+            except Exception:                             # noqa: BLE001
+                pass
+        self._fit_after = self.after(60, self._fit_columns)
+
+    def _fit_columns(self):
+        """Share the available width out between the columns.
+
+        Treeview only ever hands *surplus* width to a stretchy column; when
+        the pane is narrower than the columns it does nothing at all and the
+        far columns simply fall off the edge behind a scrollbar.  So the
+        widths are worked out here instead, and the columns that matter
+        least step aside when the window gets narrow.
+        """
+        self._fit_after = None
+        try:
+            avail = self.tree.winfo_width()
+        except tk.TclError:
+            return
+        if avail <= 1:
+            return
+
+        shown = ["title"]
+        if avail >= self.DROP_CREATOR_BELOW: shown.append("creator")
+        if avail >= self.DROP_YEAR_BELOW:    shown.append("year")
+        if avail >= self.DROP_TYPE_BELOW:    shown.append("type")
+
+        rest = avail - 4                       # a little slack for the border
+        widths = {}
+        if "type" in shown:
+            widths["type"] = 88; rest -= 88
+        if "year" in shown:
+            widths["year"] = 58; rest -= 58
+        if "creator" in shown:
+            widths["creator"] = max(110, min(220, int(avail * 0.24)))
+            rest -= widths["creator"]
+        widths["title"] = max(120, rest)
+
+        try:
+            self.tree.configure(displaycolumns=shown)
+            for cid, w in widths.items():
+                self.tree.column(cid, width=w)
+            # The scrollbar only earns its place when something really is
+            # out of reach.
+            need_hsb = sum(widths.values()) > avail + 4
+            if need_hsb and not self._hsb_shown:
+                self._hsb.grid(row=1, column=0, sticky="ew")
+                self._hsb_shown = True
+            elif not need_hsb and self._hsb_shown:
+                self._hsb.grid_remove()
+                self._hsb_shown = False
+        except tk.TclError:
+            pass
 
     def _sort_by(self, col):
         if self._sort_col == col:
@@ -1019,6 +1094,9 @@ class DetailPanel(tk.Frame):
 
     def _build(self):
         # Header row
+        self._hdr_after = None
+        self.bind("<Configure>", self._on_panel_configure)
+
         self._header = tk.Frame(self, bg=C["toolbar"], relief="flat")
         self._header.pack(fill="x")
         tk.Frame(self._header, bg=C["border"], height=1).pack(fill="x", side="bottom")
@@ -1109,6 +1187,55 @@ class DetailPanel(tk.Frame):
             pass  # never let tab juggling break loading an item
 
     # ── Info tab ──────────────────────────────────────────────────────────────
+
+    # Below these panel widths the header can't hold everything at once.
+    HIDE_KEY_BELOW     = 560
+    SHORT_LABELS_BELOW = 470
+
+    def _on_panel_configure(self, e):
+        """The panel's own width is what the header has to fit, and it can
+        settle after the window has finished resizing — so watch for it
+        here rather than relying on the window's resize event."""
+        if e.widget is not self:
+            return
+        if getattr(self, "_hdr_after", None):
+            try:
+                self.after_cancel(self._hdr_after)
+            except Exception:                            # noqa: BLE001
+                pass
+        self._hdr_after = self.after(60, self._fit_header_now)
+
+    def _fit_header_now(self):
+        self._hdr_after = None
+        self.fit_header()
+
+    def fit_header(self):
+        """Shape the header to the width the panel actually has.
+
+        The cite key goes first — it is right there in the Cite Key field —
+        and then the Save label shortens, so the buttons stay whole instead
+        of crowding each other off the edge.
+        """
+        try:
+            w = self.winfo_width()
+        except tk.TclError:
+            return
+        if w <= 1:
+            return
+        box = getattr(self, "_key_box", None)
+        if box is not None:
+            if w < self.HIDE_KEY_BELOW and box.winfo_ismapped():
+                box.pack_forget()
+            elif w >= self.HIDE_KEY_BELOW and not box.winfo_ismapped():
+                box.pack(side="left", padx=(12, 6), pady=4)
+                box.lift()
+        short = w < self.SHORT_LABELS_BELOW
+        if getattr(self, "_short_labels", None) is not short:
+            self._short_labels = short
+            try:
+                self._btn_save.configure_text("Save" if short else "Save Changes")
+            except Exception:                            # noqa: BLE001
+                pass
 
     def _build_info_fields(self, type_fields, type_id=None, bib_key=None):
         inner = self._info_sf.inner
@@ -4238,31 +4365,37 @@ class CollectorCatalogApp:
         tb.pack(fill="x", side="top")
         tk.Frame(tb, bg=C["border"], height=1).pack(fill="x", side="bottom")
 
-        FlatButton(tb, "+ New Item", command=self._new_item, kind="primary")\
-            .pack(side="left", padx=(12, 4))
-        FlatButton(tb, "Delete", command=self.delete_selected, kind="danger")\
-            .pack(side="left", padx=4)
-        self._copy_btn = FlatButton(tb, "Copy to…",
-                                    command=self._copy_to_menu)
-        self._copy_btn.pack(side="left", padx=4)
+        # Each entry is (widget, pack options, the narrowest window that
+        # still earns it a place).  Everything that can be dropped is also
+        # in the menus, so nothing becomes unreachable when it goes.
+        self._tb_items = []
 
-        tk.Frame(tb, bg=C["border"], width=1).pack(side="left", fill="y", padx=10, pady=4)
+        def add(widget, keep_above, **pack):
+            self._tb_items.append((widget, pack, keep_above))
 
-        FlatButton(tb, "Import .bib", command=self._import_bib)\
-            .pack(side="left", padx=2)
-        FlatButton(tb, "Export .bib", command=self._export_bib)\
-            .pack(side="left", padx=2)
-        FlatButton(tb, "PriceCharting…",
-                   command=self._import_pricecharting)\
-            .pack(side="left", padx=2)
-        FlatButton(tb, "Discogs…",
-                   command=self._import_discogs)\
-            .pack(side="left", padx=2)
+        def sep(keep_above):
+            add(tk.Frame(tb, bg=C["border"], width=1), keep_above,
+                side="left", fill="y", padx=10, pady=4)
 
-        tk.Frame(tb, bg=C["border"], width=1).pack(side="left", fill="y", padx=10, pady=4)
-
-        FlatButton(tb, "New Type…", command=self._new_type)\
-            .pack(side="left", padx=2)
+        add(FlatButton(tb, "+ New Item", command=self._new_item,
+                       kind="primary"), 0, side="left", padx=(12, 4))
+        add(FlatButton(tb, "Delete", command=self.delete_selected,
+                       kind="danger"), 760, side="left", padx=4)
+        self._copy_btn = FlatButton(tb, "Copy to…", command=self._copy_to_menu)
+        add(self._copy_btn, 1120, side="left", padx=4)
+        sep(1000)
+        add(FlatButton(tb, "Import .bib", command=self._import_bib),
+            1000, side="left", padx=2)
+        add(FlatButton(tb, "Export .bib", command=self._export_bib),
+            940, side="left", padx=2)
+        add(FlatButton(tb, "PriceCharting…",
+                       command=self._import_pricecharting),
+            1320, side="left", padx=2)
+        add(FlatButton(tb, "Discogs…", command=self._import_discogs),
+            1240, side="left", padx=2)
+        sep(1180)
+        add(FlatButton(tb, "New Type…", command=self._new_type),
+            1180, side="left", padx=2)
 
         # Search bar
         self._search_var = tk.StringVar()
@@ -4283,12 +4416,42 @@ class CollectorCatalogApp:
         self._search_entry.bind("<FocusIn>",  self._search_focus_in)
         self._search_entry.bind("<FocusOut>", self._search_focus_out)
         self._search_entry.bind("<Escape>",   self._search_clear)
+        self._toolbar = tb
+        self._fit_toolbar()
+
+    def _fit_toolbar(self):
+        """Drop toolbar buttons that no longer fit, rather than letting them
+        crowd the search box off the end.  They all remain in the menus."""
+        tb = getattr(self, "_toolbar", None)
+        if tb is None:
+            return
+        try:
+            w = self.root.winfo_width()
+        except tk.TclError:
+            return
+        if w <= 1:
+            return
+        for widget, pack_opts, keep_above in self._tb_items:
+            wanted = w >= keep_above
+            mapped = bool(widget.winfo_ismapped())
+            if wanted and not mapped:
+                widget.pack(**pack_opts)
+            elif not wanted and mapped:
+                widget.pack_forget()
+        # Re-pack in order so the ones that came back sit where they belong.
+        for widget, pack_opts, keep_above in self._tb_items:
+            if w >= keep_above:
+                widget.pack_forget()
+                widget.pack(**pack_opts)
 
     # Smallest item list worth showing, and the widths the other two panels
     # are trimmed back to when the window can't fit everything at once.
-    MIN_LIST_W    = 260
+    MIN_LIST_W     = 260     # below this the list is not worth reading
+    MIN_DETAIL_W   = 380     # below this the form fields get silly
+    MIN_SIDEBAR_W  = 176     # the "+ Library" / "+ Folder" row needs this
     PREF_SIDEBAR_W = 240
-    PREF_DETAIL_W  = 600
+    DETAIL_SHARE   = 0.38    # of the window, when we have to choose
+    MAX_DETAIL_W   = 780     # a form this wide is already generous
 
     def _build_main(self):
         pane = ttk.PanedWindow(self.root, orient="horizontal")
@@ -4299,16 +4462,21 @@ class CollectorCatalogApp:
         self.item_list = ItemList(pane, self, width=480)
         self.detail = DetailPanel(pane, self, width=380)
 
+        # Weights decide who gets the space when the window changes size.
+        # The sidebar keeps its width; the list and the detail panel share
+        # what is left 3:2, so widening the window widens the form too
+        # instead of pouring every pixel into the list.
         pane.add(self.sidebar,   weight=0)
-        pane.add(self.item_list, weight=1)
-        pane.add(self.detail,    weight=0)
+        pane.add(self.item_list, weight=3)
+        pane.add(self.detail,    weight=2)
 
         # The three panels ask for more width than the window has, and ttk
         # takes the shortfall out of the flexible pane — which squeezes the
         # item list down to a pixel or two.  Place the sashes ourselves once
         # the window has a real size, and again whenever it is resized
         # (leaving full screen shrinks it back down).
-        self.root.after_idle(self._keep_panes_usable)
+        self._panes_placed = False
+        self.root.after_idle(self._place_panes)
         self.root.bind("<Configure>", self._on_root_configure)
 
     def _on_root_configure(self, e):
@@ -4320,7 +4488,46 @@ class CollectorCatalogApp:
                 self.root.after_cancel(self._pane_after)
             except Exception:  # noqa: BLE001
                 pass
-        self._pane_after = self.root.after(120, self._keep_panes_usable)
+        self._pane_after = self.root.after(120, self._after_resize)
+
+    def _after_resize(self):
+        self._pane_after = None
+        self._fit_toolbar()
+        self.detail.fit_header()
+        if not self._panes_placed:
+            self._place_panes()
+        else:
+            self._keep_panes_usable()
+
+    def _place_panes(self):
+        """Set the opening split deliberately, once the window has a size.
+
+        Left alone, the panes open at whatever width their contents happen
+        to want — which gives the sidebar a third of the window and leaves
+        the list too narrow to show more than a title.  After this, the
+        weights set in _build_main share out any resizing, and nothing
+        re-imposes this split, so a split dragged by hand survives.
+        """
+        pane = getattr(self, "_pane", None)
+        if pane is None:
+            return
+        total = pane.winfo_width()
+        if total <= 1:
+            self.root.after(50, self._place_panes)
+            return
+        sidebar_w = int(max(self.MIN_SIDEBAR_W,
+                            min(self.PREF_SIDEBAR_W, total * 0.17)))
+        detail_w = int(max(self.MIN_DETAIL_W,
+                           min(self.MAX_DETAIL_W, total * 0.34)))
+        if total - sidebar_w - detail_w < self.MIN_LIST_W:
+            detail_w = max(self.MIN_DETAIL_W,
+                           total - sidebar_w - self.MIN_LIST_W)
+        try:
+            pane.sashpos(0, sidebar_w)
+            pane.sashpos(1, total - detail_w)
+            self._panes_placed = True
+        except tk.TclError:
+            pass
 
     def _keep_panes_usable(self):
         """Give the item list a usable width if it has been squeezed out.
@@ -4336,13 +4543,24 @@ class CollectorCatalogApp:
         if total <= 1:                      # not mapped yet
             self.root.after(50, self._keep_panes_usable)
             return
-        if self.item_list.winfo_width() >= self.MIN_LIST_W:
+        # The weights handle ordinary resizing.  Only step in when a panel
+        # has actually been squeezed past the point of being usable, so a
+        # split dragged by hand is left alone.
+        if (self.item_list.winfo_width() >= self.MIN_LIST_W
+                and self.detail.winfo_width() >= self.MIN_DETAIL_W):
             return
 
-        sidebar_w = min(self.PREF_SIDEBAR_W, max(160, total // 5))
-        list_w = max(self.MIN_LIST_W, total - sidebar_w - self.PREF_DETAIL_W)
-        if sidebar_w + list_w > total - 240:     # very narrow window: the
-            list_w = max(160, total - sidebar_w - 240)   # detail panel yields
+        sidebar_w = min(self.PREF_SIDEBAR_W, max(self.MIN_SIDEBAR_W, total // 6))
+        detail_w = min(max(self.MIN_DETAIL_W, int(total * self.DETAIL_SHARE)),
+                       self.MAX_DETAIL_W)
+        list_w = total - sidebar_w - detail_w
+        if list_w < self.MIN_LIST_W:
+            # Not enough to go round: take it from the detail panel first,
+            # then from the sidebar, and let the list keep its minimum.
+            list_w = self.MIN_LIST_W
+            detail_w = max(self.MIN_DETAIL_W, total - sidebar_w - list_w)
+            if sidebar_w + list_w + detail_w > total:
+                sidebar_w = max(140, total - list_w - detail_w)
         try:
             pane.sashpos(0, sidebar_w)
             pane.sashpos(1, sidebar_w + list_w)
