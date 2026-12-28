@@ -129,6 +129,10 @@ class _Handler(BaseHTTPRequestHandler):
             from phone_ui import PAGE
             return self._send(200, PAGE.encode("utf-8"),
                               "text/html; charset=utf-8")
+        if path == "/scanner.js":
+            from phone_scanner import SCANNER_JS
+            return self._send(200, SCANNER_JS.encode("utf-8"),
+                              "text/javascript; charset=utf-8")
         if path == "/favicon.ico":
             # Browsers ask for this unprompted; answering keeps it out of
             # the logs and off the phone's console.

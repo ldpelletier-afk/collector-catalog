@@ -74,9 +74,9 @@ ul.items .m{font-size:13px;color:var(--sub);margin-top:2px}
 }
 .log .added{border-left-color:var(--ok)}
 .log .duplicate{border-left-color:var(--warn)}
-.log .notfound,.log .invalid{border-left-color:var(--bad)}
+.log .notfound,.log .invalid,.log .unreadable{border-left-color:var(--bad)}
 .log b{display:block}
-.log small{color:var(--sub)}
+.log small{color:var(--sub);display:block}
 .log button{width:auto;padding:8px 12px;margin-top:8px;font-size:14px}
 nav{
   display:flex; border-top:1px solid var(--line); background:var(--bar);
@@ -90,6 +90,21 @@ nav button.on{color:var(--primary);box-shadow:inset 0 2px 0 var(--primary)}
 .hint{font-size:13px;color:var(--sub);margin:10px 0}
 .err{color:var(--bad);font-size:14px;margin-top:10px;min-height:1.2em}
 .center{max-width:320px;margin:12vh auto 0;text-align:center}
+#cam{
+  position:fixed; inset:0; z-index:50; background:#000;
+  display:flex; flex-direction:column;
+}
+/* An id rule beats the browser's own [hidden] rule, so without this the
+   overlay stays laid out over the whole page and silently swallows every
+   tap meant for the form underneath. */
+#cam[hidden]{display:none}
+#cam-video{flex:1; width:100%; object-fit:cover; background:#000}
+#cam-bar{
+  background:var(--bar); padding:14px 16px;
+  padding-bottom:calc(14px + env(safe-area-inset-bottom));
+}
+#cam-msg{margin:0 0 10px; font-size:14px; color:var(--fg)}
+.scanning{opacity:.6; pointer-events:none}
 .actions{
   position:sticky; bottom:0; background:var(--bg); padding:12px 0 4px;
   border-top:1px solid var(--line); margin-top:18px;
@@ -133,12 +148,17 @@ nav button.on{color:var(--primary);box-shadow:inset 0 2px 0 var(--primary)}
     <label for="isbn">ISBN</label>
     <input id="isbn" class="big" inputmode="numeric" autocomplete="off"
            placeholder="978…" enterkeyhint="go">
-    <p class="hint">Type the ISBN from the back of the book and press Go. The
-      box clears itself, so you can go straight on to the next one.</p>
+    <p class="hint">Scan the barcode on the back of the book, or type the
+      number above and press Go. Either way the box clears itself, so you
+      can go straight on to the next book.</p>
     <div class="row">
-      <button id="add-isbn">Add book</button>
+      <button id="scan">Scan barcode</button>
+      <button id="add-isbn" class="ghost">Add typed ISBN</button>
+    </div>
+    <div class="row" style="margin-top:10px">
       <button id="go-manual" class="ghost">Add by hand</button>
     </div>
+    <input id="shot" type="file" accept="image/*" capture="environment" hidden>
     <ul class="log" id="log"></ul>
   </section>
 
@@ -153,11 +173,20 @@ nav button.on{color:var(--primary);box-shadow:inset 0 2px 0 var(--primary)}
   </section>
 </main>
 
+<div id="cam" hidden>
+  <video id="cam-video" playsinline muted></video>
+  <div id="cam-bar">
+    <p id="cam-msg">Point the camera at the barcode on the back of the book.</p>
+    <button id="cam-close" class="ghost">Cancel</button>
+  </div>
+</div>
+
 <nav id="tabs" hidden>
   <button data-go="browse" class="on">Browse</button>
   <button data-go="add">Add</button>
 </nav>
 
+<script src="/scanner.js"></script>
 <script>
 "use strict";
 var PIN = localStorage.getItem("pin") || "";
@@ -260,12 +289,16 @@ function logLine(res){
   } else if(res.status==="invalid"){
     head = res.isbn || "—";
     note = res.message || "Not an ISBN";
+  } else if(res.status==="unreadable"){
+    head = "Couldn't read that barcode";
+    note = res.message || "Try again, or type the number in.";
   } else {
     head = res.isbn || "—";
     note = res.title || "Not found online";
   }
   li.innerHTML = "<b>" + esc(head) + "</b><small>" + esc(note) + "</small>";
-  if(res.status==="notfound"){
+  var hasIsbn = /^[0-9]{10}$|^[0-9]{13}$/.test(String(res.isbn || ""));
+  if(res.status==="notfound" && hasIsbn){
     var b = document.createElement("button");
     b.className = "ghost";
     b.textContent = "Add with just the ISBN";
@@ -295,6 +328,92 @@ function addCurrentIsbn(){
   submitIsbn(v, false, null);
 }
 $("add-isbn").onclick = addCurrentIsbn;
+
+/* ── scanning ────────────────────────────────────────────────────────── */
+function decodeCanvas(cv){
+  var ctx = cv.getContext("2d", {willReadFrequently:true});
+  try{
+    return window.ISBNScanner.decodeImageData(
+      ctx.getImageData(0, 0, cv.width, cv.height));
+  }catch(e){ return null; }
+}
+function foundIsbn(isbn){
+  if(navigator.vibrate) navigator.vibrate(40);
+  submitIsbn(isbn, false, null);
+}
+/* Live camera where the browser allows it.  Safari only gives a page the
+   camera over HTTPS, and this one is served over plain http on the home
+   network, so on an iPhone we fall back to taking a photo — which is an
+   ordinary file input and needs no such permission. */
+function liveAvailable(){
+  return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia &&
+            window.isSecureContext);
+}
+var camStream = null, camTimer = null;
+function closeCam(){
+  if(camTimer){ clearInterval(camTimer); camTimer = null; }
+  if(camStream){ camStream.getTracks().forEach(function(t){ t.stop(); });
+                 camStream = null; }
+  $("cam").hidden = true;
+}
+$("cam-close").onclick = closeCam;
+function startLive(){
+  var v = $("cam-video");
+  $("cam").hidden = false;
+  $("cam-msg").textContent = "Point the camera at the barcode.";
+  navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}})
+    .then(function(stream){
+      camStream = stream; v.srcObject = stream; v.play();
+      var cv = document.createElement("canvas");
+      camTimer = setInterval(function(){
+        if(!v.videoWidth) return;
+        var scale = Math.min(1, 900 / v.videoWidth);
+        cv.width = Math.round(v.videoWidth * scale);
+        cv.height = Math.round(v.videoHeight * scale);
+        cv.getContext("2d").drawImage(v, 0, 0, cv.width, cv.height);
+        var isbn = decodeCanvas(cv);
+        if(isbn){ closeCam(); foundIsbn(isbn); }
+      }, 180);
+    })
+    .catch(function(){
+      closeCam();
+      takePhoto();                      // permission refused: photo instead
+    });
+}
+function takePhoto(){ $("shot").value = ""; $("shot").click(); }
+$("shot").addEventListener("change", function(){
+  var f = this.files && this.files[0];
+  if(!f) return;
+  var btn = $("scan");
+  btn.classList.add("scanning"); btn.textContent = "Reading…";
+  var img = new Image();
+  img.onload = function(){
+    // Big photos cost time and buy nothing; a barcode survives downscaling.
+    var scale = Math.min(1, 1400 / img.width);
+    var cv = document.createElement("canvas");
+    cv.width = Math.round(img.width * scale);
+    cv.height = Math.round(img.height * scale);
+    cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+    var isbn = decodeCanvas(cv);
+    URL.revokeObjectURL(img.src);
+    btn.classList.remove("scanning"); btn.textContent = "Scan barcode";
+    if(isbn) foundIsbn(isbn);
+    else logLine({status:"unreadable"});
+  };
+  img.onerror = function(){
+    btn.classList.remove("scanning"); btn.textContent = "Scan barcode";
+    logLine({status:"unreadable", message:"That photo could not be opened."});
+  };
+  img.src = URL.createObjectURL(f);
+});
+$("scan").onclick = function(){
+  if(!window.ISBNScanner){
+    logLine({status:"unreadable",
+             message:"The scanner didn't load — type the ISBN instead."});
+    return;
+  }
+  if(liveAvailable()) startLive(); else takePhoto();
+};
 $("isbn").addEventListener("keydown", function(e){
   if(e.key==="Enter"){ e.preventDefault(); addCurrentIsbn(); }
 });

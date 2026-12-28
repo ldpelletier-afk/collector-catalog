@@ -52,6 +52,14 @@ nothing to keep in sync.
    and enter the 6-digit PIN once.
 3. In Safari, **Share → Add to Home Screen** makes it open like an app.
 
+Tap **Scan barcode** and point the camera at the back of a book. On an
+iPhone this takes a photo and reads it — Safari only grants a page the
+live camera over HTTPS, and this is served over plain HTTP on your own
+network, so the photo is the way in. Where the browser does allow the
+camera (Android, or if you ever serve this over HTTPS) it scans
+continuously instead. Either way the barcode is decoded on the phone and
+goes straight into the same add-by-ISBN flow.
+
 From the phone you can search and browse the collection, add books by ISBN
 with the same rapid loop as the desktop (the box clears itself for the next
 one, duplicates are flagged, and a book that isn't found online can still be
