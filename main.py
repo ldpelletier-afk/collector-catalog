@@ -13,14 +13,6 @@ from app import CollectorCatalogApp
 def main():
     root = tk.Tk()
 
-    # macOS: bring window to front
-    if sys.platform == "darwin":
-        try:
-            root.tk.call("::tk::unsupported::MacWindowStyle", "style",
-                         root._w, "document", "closeBox collapseBox resizable")
-        except Exception:
-            pass
-
     app = CollectorCatalogApp(root)
 
     try:

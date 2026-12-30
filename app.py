@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import sys
 import threading
+import time
 from pathlib import Path
 
 import database as db
@@ -217,6 +218,7 @@ def setup_styles(root=None):
     s.configure("TLabel",      background=C["main"], foreground=C["text"])
     s.configure("TPanedwindow", background=C["border"])
     s.configure("Sash", sashthickness=4, gripcount=0)
+    s.configure("TSizegrip", background=C["toolbar"])
 
     # Notebook (detail tabs)
     s.configure("TNotebook", background=C["toolbar"],
@@ -4258,7 +4260,10 @@ class CollectorCatalogApp:
         self._current_tag = None
         self._search_query = ""
         self._fullscreen_var = tk.BooleanVar(value=False)
-        self._normal_geometry = ""   # size to restore when leaving full screen
+        self._normal_geometry = ""   # size to restore after _fs_by_hand
+        self._fs_by_hand = False     # we filled the screen, not the OS
+        self._fs_asked = 0.0         # when full screen was last requested
+        self._fs_after = None
 
         import phone_server
         self.phone = phone_server.PhoneServer()   # off until switched on
@@ -4351,7 +4356,10 @@ class CollectorCatalogApp:
                            accelerator=("Ctrl+Cmd+F" if sys.platform == "darwin"
                                         else "F11"),
                            variable=self._fullscreen_var,
-                           command=self._toggle_fullscreen)
+                           # Tk has already flipped the variable by now, so
+                           # act on it; toggling would flip it straight back.
+                           command=lambda: self._set_fullscreen(
+                               self._fullscreen_var.get()))
         vm.add_separator()
         self._theme_var = tk.StringVar(value=current_theme())
         vm.add_radiobutton(label="Light Mode", value="light",
@@ -4499,6 +4507,7 @@ class CollectorCatalogApp:
 
     def _after_resize(self):
         self._pane_after = None
+        self._sync_fullscreen_soon()
         self._fit_toolbar()
         self.detail.fit_header()
         if not self._panes_placed:
@@ -4577,12 +4586,19 @@ class CollectorCatalogApp:
     def _build_status(self):
         self._status_var = tk.StringVar(value="Ready")
         sb = tk.Frame(self.root, bg=C["toolbar"])
-        sb.pack(fill="x", side="bottom")
+        # Ahead of the panels in the packing order: they ask for more height
+        # than a short window has, and whatever is packed last goes without.
+        sb.pack(fill="x", side="bottom", before=self._pane)
         tk.Frame(sb, bg=C["border"], height=1).pack(fill="x", side="top")
         tk.Label(
             sb, textvariable=self._status_var,
             bg=C["toolbar"], fg=C["subtext"], font=_font(9),
         ).pack(side="left", padx=12, pady=3)
+        # Any edge or corner resizes the window; this one is easy to see.
+        self._grip = ttk.Sizegrip(sb)
+        if sys.platform == "darwin":
+            self._grip.configure(cursor="resizebottomright")
+        self._grip.pack(side="right", anchor="se")
 
     # ── Data loading ──────────────────────────────────────────────────────────
 
@@ -5279,53 +5295,73 @@ class CollectorCatalogApp:
         """
         return bool(self._fullscreen_var.get())
 
+    # Entering and leaving are animated (macOS) or negotiated with the window
+    # manager (X11), so what the OS reports is only believable after this long.
+    FS_SETTLE = 1.5
+
     def _set_fullscreen(self, on):
         on = bool(on)
-        if on and not self._normal_geometry:
-            # Remember the size to come back to, rather than guessing one.
+        if on and not self._fs_by_hand:
             self._normal_geometry = self.root.geometry()
-
+        self._fs_asked = time.monotonic()
         try:
             self.root.attributes("-fullscreen", on)
         except tk.TclError:
-            try:                              # Windows
-                self.root.state("zoomed" if on else "normal")
-            except tk.TclError:
-                try:                          # some X11 window managers
-                    self.root.attributes("-zoomed", on)
-                except tk.TclError:
-                    pass                      # _verify_fullscreen will cope
+            pass                          # _verify_fullscreen will cope
+        if not on and self._fs_by_hand:
+            self._fs_by_hand = False
+            self.root.geometry(self._normal_geometry)
+        self._show_fullscreen(on)
+        if on:
+            self.root.after(int(self.FS_SETTLE * 1000), self._verify_fullscreen)
 
+    def _os_fullscreen(self):
+        try:
+            return bool(int(self.root.attributes("-fullscreen")))
+        except (tk.TclError, TypeError, ValueError):
+            return False
+
+    def _show_fullscreen(self, on):
+        """Bring the menu, status bar, grip and saved setting into line."""
         self._fullscreen_var.set(on)
         db.set_setting("fullscreen", on)
         if on:
             self._status_var.set("Full screen — press Esc to leave")
+            self._grip.pack_forget()
         else:
-            # Put the item count back rather than leaving the hint behind.
-            n = len(self.item_list._items)
-            self._status_var.set(f"{n} item{'s' if n != 1 else ''}")
+            self._grip.pack(side="right", anchor="se")
+            self._update_phone_status()    # or the item count, if it's off
 
-        # Asking is not the same as getting: some Tk builds (notably on
-        # macOS) accept -fullscreen and quietly do nothing.  Check what
-        # actually happened once the window manager has had a moment, and
-        # resize by hand if the request was ignored.
-        self.root.after(300, lambda: self._verify_fullscreen(on))
+    def _verify_fullscreen(self):
+        """Fill the screen by hand if the OS ignored the request.
 
-    def _verify_fullscreen(self, wanted):
-        if bool(self._fullscreen_var.get()) is not wanted:
-            return                    # toggled again in the meantime
-        try:
-            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-            w, h = self.root.winfo_width(), self.root.winfo_height()
-        except tk.TclError:
+        Only then: resizing a window that is on its way into full screen
+        fights the animation.
+        """
+        if not self._fullscreen_var.get() or self._os_fullscreen():
             return
-        if wanted:
-            if w < sw * 0.9 or h < sh * 0.9:
-                self.root.geometry(f"{sw}x{sh}+0+0")
-        elif self._normal_geometry:
-            if w >= sw * 0.9 and h >= sh * 0.9:
-                self.root.geometry(self._normal_geometry)
-            self._normal_geometry = ""
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        if (self.root.winfo_width() < sw * 0.9
+                or self.root.winfo_height() < sh * 0.9):
+            self._fs_by_hand = True
+            self.root.geometry(f"{sw}x{sh}+0+0")
+
+    def _sync_fullscreen_soon(self, delay=700):
+        if self._fs_after is not None:
+            self.root.after_cancel(self._fs_after)
+        self._fs_after = self.root.after(delay, self._sync_fullscreen)
+
+    def _sync_fullscreen(self):
+        """Notice full screen changing without us, e.g. the green button."""
+        self._fs_after = None
+        if self._fs_by_hand:
+            return
+        if time.monotonic() - self._fs_asked < self.FS_SETTLE + 0.3:
+            self._sync_fullscreen_soon()
+            return
+        actual = self._os_fullscreen()
+        if actual != self._is_fullscreen():
+            self._show_fullscreen(actual)
 
     def _restore_fullscreen(self):
         """Re-enter full screen at launch if that's how the app was left."""
