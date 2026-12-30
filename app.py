@@ -204,8 +204,15 @@ def setup_styles(root=None):
     except tk.TclError:
         pass
 
+    # insertcolor is the ttk spelling of insertBackground above: ttk fields
+    # ignore the option database, and default to a 1px black text cursor that
+    # can't be seen in dark mode.
     s.configure(".", background=C["main"], foreground=C["text"],
-                font=_font(11), borderwidth=0)
+                font=_font(11), borderwidth=0,
+                insertcolor=C["text"])
+    # The clam theme pins these to 1px itself, so "." can't widen them.
+    for cls in ("TCombobox", "TEntry"):
+        s.configure(cls, insertwidth=2)
     s.configure("TFrame",      background=C["main"])
     s.configure("TLabel",      background=C["main"], foreground=C["text"])
     s.configure("TPanedwindow", background=C["border"])
