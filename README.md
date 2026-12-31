@@ -4,11 +4,13 @@ A desktop cataloguing app for physical collections — books, vinyl, comics,
 coins, stamps, cameras, and music media. Zotero-inspired three-panel layout
 (collections tree, sortable item list, detail form), BibTeX (`.bib`)
 import/export so your catalog round-trips with Zotero/JabRef, and online
-lookups to auto-fill item details from an ISBN, barcode, or catalog number.
+lookups to auto-fill item details from an ISBN, DOI, barcode, or catalog number.
 
 ## Lookup sources
 
-- **Books** — Open Library (free, no key), Penguin Random House API (fallback)
+- **Books by ISBN** — Open Library (free, no key), Penguin Random House API (fallback)
+- **Books by DOI** — doi.org (free, no key). DOIs for single chapters and
+  journal articles are refused rather than filed as books
 - **Vinyl** — MusicBrainz (free, no key)
 - **Games** — PriceCharting (needs a free API token)
 - Discogs and PriceCharting are also used for pricing/metadata elsewhere in
@@ -63,7 +65,7 @@ goes straight into the same add-by-ISBN flow.
 From the phone you can search and browse the collection, add books by ISBN
 with the same rapid loop as the desktop (the box clears itself for the next
 one, duplicates are flagged, and a book that isn't found online can still be
-filed with just its ISBN), add entries by hand, and edit anything.
+filed with just its ISBN), add them by DOI, add entries by hand, and edit anything.
 
 The server is off until you switch it on, listens only on your home network,
 and is never reachable from the internet. The PIN keeps other devices on the

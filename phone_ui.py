@@ -155,7 +155,14 @@ nav button.on{color:var(--primary);box-shadow:inset 0 2px 0 var(--primary)}
       <button id="scan">Scan barcode</button>
       <button id="add-isbn" class="ghost">Add typed ISBN</button>
     </div>
-    <div class="row" style="margin-top:10px">
+    <label for="doi">DOI</label>
+    <div class="row">
+      <input id="doi" inputmode="url" autocomplete="off" autocapitalize="off"
+             autocorrect="off" spellcheck="false" style="flex:2"
+             placeholder="10.1017/…" enterkeyhint="go">
+      <button id="add-doi" class="ghost">Add</button>
+    </div>
+    <div class="row" style="margin-top:18px">
       <button id="go-manual" class="ghost">Add by hand</button>
     </div>
     <input id="shot" type="file" accept="image/*" capture="environment" hidden>
@@ -275,41 +282,42 @@ $("list").addEventListener("click", function(e){
   if(li) openItem(li.dataset.id);
 });
 
-/* ── add by ISBN: the desktop's rapid loop, on the phone ─────────────── */
+/* ── add by ISBN or DOI: the desktop's rapid loop, on the phone ──────── */
 function logLine(res){
   var li = document.createElement("li");
   li.className = res.status;
+  var kind = res.doi ? "doi" : "isbn", ident = res[kind] || "";
   var head, note;
   if(res.status==="added"){
     head = res.title || "(no title)";
-    note = [res.creator, res.isbn].filter(Boolean).join(" · ");
+    note = [res.creator, ident].filter(Boolean).join(" · ");
   } else if(res.status==="duplicate"){
-    head = res.title || res.isbn;
-    note = "Already in your catalog · " + (res.isbn||"");
+    head = res.title || ident;
+    note = "Already in your catalog · " + ident;
   } else if(res.status==="invalid"){
-    head = res.isbn || "—";
+    head = ident || "—";
     note = res.message || "Not an ISBN";
   } else if(res.status==="unreadable"){
     head = "Couldn't read that barcode";
     note = res.message || "Try again, or type the number in.";
   } else {
-    head = res.isbn || "—";
-    note = res.title || "Not found online";
+    head = ident || "—";
+    note = res.message || "Not found online";
   }
   li.innerHTML = "<b>" + esc(head) + "</b><small>" + esc(note) + "</small>";
-  var hasIsbn = /^[0-9]{10}$|^[0-9]{13}$/.test(String(res.isbn || ""));
-  if(res.status==="notfound" && hasIsbn){
+  if(res.status==="notfound" && ident){
     var b = document.createElement("button");
     b.className = "ghost";
-    b.textContent = "Add with just the ISBN";
-    b.onclick = function(){ b.disabled = true; submitIsbn(res.isbn, true, li); };
+    b.textContent = "Add with just the " + kind.toUpperCase();
+    b.onclick = function(){ b.disabled = true; submitBook(kind, ident, true, li); };
     li.appendChild(b);
   }
   $("log").prepend(li);
 }
-function submitIsbn(isbn, stub, replace){
-  return api("/api/isbn", {method:"POST", body: JSON.stringify({
-      isbn: isbn, stub_if_missing: !!stub, skip_duplicates: true})})
+function submitBook(kind, ident, stub, replace){
+  var body = {stub_if_missing: !!stub, skip_duplicates: true};
+  body[kind] = ident;
+  return api("/api/" + kind, {method:"POST", body: JSON.stringify(body)})
     .then(function(res){
       if(replace) replace.remove();
       logLine(res);
@@ -318,15 +326,24 @@ function submitIsbn(isbn, stub, replace){
         $("count").textContent = META.total + " items";
       }
     })
-    .catch(function(e){ logLine({status:"notfound", isbn:isbn, title:e.message}); });
+    .catch(function(e){
+      var res = {status:"notfound", message:e.message};
+      res[kind] = ident; logLine(res);
+    });
 }
-function addCurrentIsbn(){
-  var v = $("isbn").value.trim();
+function submitIsbn(isbn){ return submitBook("isbn", isbn, false, null); }
+function addTyped(kind){
+  var v = $(kind).value.trim();
   if(!v) return;
-  $("isbn").value = "";          // clear first, so the next one can go in
-  $("isbn").focus();
-  submitIsbn(v, false, null);
+  $(kind).value = "";            // clear first, so the next one can go in
+  $(kind).focus();
+  submitBook(kind, v, false, null);
 }
+function addCurrentIsbn(){ addTyped("isbn"); }
+$("add-doi").onclick = function(){ addTyped("doi"); };
+$("doi").addEventListener("keydown", function(e){
+  if(e.key==="Enter"){ e.preventDefault(); addTyped("doi"); }
+});
 $("add-isbn").onclick = addCurrentIsbn;
 
 /* ── scanning ────────────────────────────────────────────────────────── */
@@ -339,7 +356,7 @@ function decodeCanvas(cv){
 }
 function foundIsbn(isbn){
   if(navigator.vibrate) navigator.vibrate(40);
-  submitIsbn(isbn, false, null);
+  submitIsbn(isbn);
 }
 /* Live camera where the browser allows it.  Safari only gives a page the
    camera over HTTPS, and this one is served over plain http on the home

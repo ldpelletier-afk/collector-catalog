@@ -9,6 +9,7 @@ only and never clobber data the user already typed.
 Services used (all reachable without a paid plan unless noted):
 
     • Books   — Open Library  (https://openlibrary.org)   free, no key
+    •         — doi.org        (https://www.doi.org)        free, no key
     •         — Penguin API   (https://www.penguinrandomhouse.biz/webservices/rest/)  fallback
     • Vinyl   — MusicBrainz    (https://musicbrainz.org)   free, no key
     • Games   — PriceCharting  (https://www.pricecharting.com) needs API token
@@ -19,8 +20,10 @@ single external dependency (Pillow).
 
 from __future__ import annotations
 
+import html
 import json
 import re
+import time
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -32,6 +35,8 @@ USER_AGENT = "CollectorCatalog/1.0 (collector catalog desktop app)"
 class LookupError(Exception):
     """Raised when a lookup fails or returns nothing usable."""
 
+    status: Optional[int] = None      # the HTTP status, when there was one
+
 
 def _get_json(url: str, timeout: int = 20, extra_headers: Optional[Dict[str, str]] = None) -> Any:
     hdrs = {"User-Agent": USER_AGENT}
@@ -42,7 +47,9 @@ def _get_json(url: str, timeout: int = 20, extra_headers: Optional[Dict[str, str
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
-        raise LookupError(f"HTTP {e.code}: {e.reason}") from e
+        err = LookupError(f"HTTP {e.code}: {e.reason}")
+        err.status = e.code
+        raise err from e
     except urllib.error.URLError as e:
         raise LookupError(f"Network error: {e.reason}") from e
     except Exception as e:  # noqa: BLE001 - surface anything as a LookupError
@@ -229,6 +236,175 @@ def lookup_penguin_isbn(isbn: str) -> Dict[str, str]:
         out["series"] = result["series"]
 
     return {k: v for k, v in out.items() if v}
+
+
+# ── Books: DOI → fields via doi.org ───────────────────────────────────────────
+
+# What a DOI can point at that belongs on a bookshelf.  Most DOIs are journal
+# articles or single chapters, and those must not be filed as books.
+_DOI_BOOK_TYPES = {
+    "book", "monograph", "edited-book", "reference-book", "book-set",
+    "book-series", "report", "thesis", "dissertation", "proceedings",
+}
+
+
+def clean_doi(raw: str) -> str:
+    """Pull the DOI out of whatever was pasted — a bare DOI, ``doi:10…`` or a
+    doi.org link.  Returns "" if there isn't one.  DOIs ignore case, so they
+    are lower-cased to compare equal."""
+    text = urllib.parse.unquote((raw or "").strip())
+    m = re.search(r"10\.\d{4,9}/\S+", text)
+    return m.group(0).rstrip(".,;\"'>").lower() if m else ""
+
+
+def _plain(value: Any) -> str:
+    """Publisher text without its markup.  Titles arrive with HTML tags that
+    are sometimes escaped twice; abstracts are wrapped in JATS XML."""
+    if isinstance(value, list):
+        value = value[0] if value else ""
+    text = html.unescape(html.unescape(str(value or "")))
+    return " ".join(re.sub(r"</?[A-Za-z][^<>]*>", " ", text).split())
+
+
+def _names(people: Any) -> str:
+    out = []
+    for p in people or []:
+        name = " ".join(x for x in (p.get("given"), p.get("family")) if x)
+        name = name or p.get("literal") or p.get("name") or ""
+        if name:
+            out.append(_plain(name))
+    return " and ".join(out)
+
+
+def _get_doi_record(doi: str) -> Dict[str, Any]:
+    url = "https://doi.org/" + urllib.parse.quote(doi, safe="/")
+    headers = {"Accept": "application/vnd.citationstyles.csl+json"}
+    for wait in (1, 2, 4, None):
+        try:
+            rec = _get_json(url, extra_headers=headers)
+            break
+        except LookupError as e:
+            if e.status == 404:
+                raise LookupError(f"No record found for DOI {doi}.") from e
+            if e.status not in (429, 503):
+                raise
+            if wait is None:
+                raise LookupError(
+                    "The DOI service is busy. Try again in a minute.") from e
+            time.sleep(wait)        # adding books quickly hits its rate limit
+    if not isinstance(rec, dict) or not rec.get("title"):
+        raise LookupError(f"The record for DOI {doi} has no details in it.")
+    return rec
+
+
+def lookup_doi(doi: str, isbn: str = "") -> Dict[str, str]:
+    """Look up a book by DOI.  Returns a dict of ``book`` item fields.
+
+    doi.org passes the request to whichever agency registered the DOI and
+    they all answer in the same format, so there is one service to ask.
+
+    One DOI covers every binding of a book, so if the ISBN of the copy in hand
+    is known, pass it as *isbn* and it is kept.
+    """
+    doi = clean_doi(doi)
+    if not doi:
+        raise LookupError("Enter a DOI first — it starts with “10.”")
+    rec = _get_doi_record(doi)
+    title = _plain(rec["title"])
+    container = _plain(rec.get("container-title"))
+
+    kind = str(rec.get("type") or "book")
+    if kind not in _DOI_BOOK_TYPES:
+        if "chapter" in kind or kind in ("book-section", "book-part"):
+            raise LookupError(
+                f"That DOI is for one chapter of “{container or title}”. "
+                "Use the DOI of the whole book.")
+        raise LookupError(f"That DOI is not a book: it is “{title}” "
+                          f"({kind.replace('-', ' ')}).")
+
+    out: Dict[str, str] = {}
+    subtitle = _plain(rec.get("subtitle"))
+    if subtitle and subtitle.lower() not in title.lower():
+        title = f"{title}: {subtitle}"
+    out["title"] = title
+    for field in ("author", "editor", "translator"):
+        out[field] = _names(rec.get(field))
+    out["publisher"] = _plain(rec.get("publisher"))
+    out["address"] = _plain(rec.get("publisher-location")
+                            or rec.get("publisher-place"))
+    # Oxford's records run the two together: "Oxford University PressNew York".
+    m = re.fullmatch(r"(Oxford University Press)([A-Z].*)", out["publisher"])
+    if m:
+        out["publisher"], out["address"] = m.group(1), out["address"] or m.group(2)
+    out["series"] = _plain(rec.get("collection-title")) or container
+    out["volume"] = _plain(rec.get("volume"))
+    out["language"] = _plain(rec.get("language"))
+    out["abstract"] = re.sub(r"^Abstract\s+", "", _plain(rec.get("abstract")))
+
+    # Registrars put "1" when they don't know better, and a wrong claim of a
+    # first edition is worse than a blank in a collector's catalog.
+    edition = _plain(rec.get("edition-number") or rec.get("edition"))
+    out["edition"] = "" if edition == "1" else edition
+
+    # The year on the printed book, not the day it went online.
+    for key in ("published-print", "issued"):
+        parts = (rec.get(key) or {}).get("date-parts") or [[]]
+        if parts[0] and parts[0][0]:
+            out["year"] = str(parts[0][0])
+            break
+
+    # Print before e-book: this is a catalog of things on shelves.
+    typed = rec.get("isbn-type") or []
+    listed = rec.get("ISBN") or []
+    isbns = ([i.get("value") for i in typed if i.get("type") == "print"]
+             + (listed if isinstance(listed, list) else [listed]))
+    isbns = [c for c in (_clean_isbn(i) for i in isbns) if len(c) in (10, 13)]
+    if len(_clean_isbn(isbn)) in (10, 13):
+        out["isbn"] = _clean_isbn(isbn)
+    elif isbns:
+        out["isbn"] = next((i for i in isbns if len(i) == 13), isbns[0])
+
+    out["doi"] = doi
+    out["url"] = "https://doi.org/" + doi
+    return {k: v for k, v in out.items() if v}
+
+
+def book_ids(fields: Dict[str, Any]) -> set:
+    """The identifiers in a book's fields, in a form that can be compared:
+    without hyphens, and with a 10-digit ISBN turned into its 13-digit twin."""
+    ids = {clean_doi(str(fields.get("doi") or ""))}
+    isbn = _clean_isbn(str(fields.get("isbn") or ""))
+    if len(isbn) == 10:
+        isbn = "978" + isbn[:9]
+        total = sum(int(d) * (3 if i % 2 else 1)
+                    for i, d in enumerate(isbn) if d.isdigit())
+        isbn += str(-total % 10)
+    if len(isbn) == 13:
+        ids.add(isbn)
+    return ids - {""}
+
+
+def lookup_book(isbn: str = "", doi: str = "") -> Dict[str, str]:
+    """Look a book up by whichever of ISBN and DOI is given.
+
+    With both, the ISBN wins where they differ, since it identifies the actual
+    printing, and the DOI fills in what is left.
+    """
+    out: Dict[str, str] = {}
+    errors: List[LookupError] = []
+    for value, work in ((isbn, lambda: lookup_isbn(isbn)),
+                        (doi, lambda: lookup_doi(doi, isbn=isbn))):
+        if not (value or "").strip():
+            continue
+        try:
+            for k, v in work().items():
+                out.setdefault(k, v)
+        except LookupError as e:
+            errors.append(e)
+    if not out:
+        raise LookupError("\n".join(str(e) for e in errors)
+                          or "Enter an ISBN or a DOI first.")
+    return out
 
 
 # ── Vinyl: artist / title / barcode → fields via MusicBrainz ──────────────────
@@ -440,7 +616,7 @@ def lookup_discogs(*, artist: str = "", title: str = "", token: str) -> Dict[str
 
 
 LOOKUP_CAPABLE = {
-    "book":      "ISBN Lookup",
+    "book":      "ISBN / DOI Lookup",
     "vinyl":     "MusicBrainz Lookup",
     "music":     "Discogs Lookup",
     "cd":        "Discogs Lookup",

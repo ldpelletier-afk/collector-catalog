@@ -170,7 +170,9 @@ class _Handler(BaseHTTPRequestHandler):
 
         body = self._body()
         if path == "/api/isbn":
-            return self._add_by_isbn(body)
+            return self._add_book(body, "isbn")
+        if path == "/api/doi":
+            return self._add_book(body, "doi")
         if path == "/api/items":
             return self._create_item(body)
         if path.startswith("/api/items/"):
@@ -290,58 +292,68 @@ class _Handler(BaseHTTPRequestHandler):
             return self._fail(409, str(exc))
         return self._json(self._item_detail(db.get_item(item_id)))
 
-    def _add_by_isbn(self, body):
+    def _add_book(self, body, kind):
         """One scan, one round trip: look it up, file it, say what happened.
 
-        Mirrors the desktop's rapid ISBN loop, including skipping ISBNs the
-        catalog already holds.
+        *kind* is "isbn" or "doi".  Mirrors the desktop's rapid loop,
+        including skipping books the catalog already holds.
         """
-        isbn = clean_isbn(body.get("isbn"))
-        if len(isbn) not in (10, 13):
-            return self._json({"status": "invalid",
-                               "message": "Needs 10 or 13 digits.",
-                               "isbn": isbn})
+        import lookups
+
+        raw = str(body.get(kind) or "")
+        if kind == "doi":
+            ident = lookups.clean_doi(raw)
+        else:
+            ident = clean_isbn(raw)
+            ident = ident if len(ident) in (10, 13) else ""
+        if not ident:
+            return self._json({"status": "invalid", kind: raw.strip(),
+                               "message": "Needs 10 or 13 digits."
+                               if kind == "isbn" else
+                               "Not a DOI. They start with 10."})
         t = db.get_type_by_bib_key("book")
         if not t:
             return self._fail(400, "This catalog has no Book category")
 
-        if body.get("skip_duplicates", True):
-            for it in db.get_items(type_id=t["id"], query=isbn):
-                if clean_isbn((it.get("fields") or {}).get("isbn", "")) == isbn:
-                    return self._json({
-                        "status": "duplicate", "isbn": isbn,
-                        "title": it["title"] or "(no title)",
-                        "id": it["id"],
-                    })
+        def duplicate(fields):
+            if not body.get("skip_duplicates", True):
+                return None
+            ids = lookups.book_ids(fields)
+            for it in db.get_items(type_id=t["id"]):
+                if ids & lookups.book_ids(it["fields"]):
+                    return {"status": "duplicate", kind: ident, "id": it["id"],
+                            "title": it["title"] or "(no title)"}
+            return None
 
-        import lookups
+        dupe = duplicate({kind: ident})
+        if dupe:
+            return self._json(dupe)
+
+        coll = body.get("collection_id")
+        coll = int(coll) if str(coll).isdigit() else None
         try:
-            fields = lookups.lookup_isbn(isbn)
+            fields = (lookups.lookup_doi if kind == "doi"
+                      else lookups.lookup_isbn)(ident)
         except Exception as exc:                        # noqa: BLE001
-            fields = None
-            message = str(exc)
-        if not fields:
-            # Nothing online.  Offer the stub the desktop offers, rather
-            # than losing the scan.
+            # Offer the stub the desktop offers, rather than losing the scan.
             if body.get("stub_if_missing"):
-                coll = body.get("collection_id")
-                new_id = db.create_item(
-                    t["id"], {"isbn": isbn},
-                    collection_id=int(coll) if str(coll).isdigit() else None)
-                return self._json({"status": "added", "isbn": isbn,
+                new_id = db.create_item(t["id"], {kind: ident},
+                                        collection_id=coll)
+                return self._json({"status": "added", kind: ident,
                                    "id": new_id, "title": "(no title)",
                                    "creator": "", "stub": True})
-            return self._json({"status": "notfound", "isbn": isbn,
-                               "message": message})
+            return self._json({"status": "notfound", kind: ident,
+                               "message": str(exc)})
 
-        fields.setdefault("isbn", isbn)
-        coll = body.get("collection_id")
-        new_id = db.create_item(
-            t["id"], fields,
-            collection_id=int(coll) if str(coll).isdigit() else None)
+        fields.setdefault(kind, ident)
+        # It may already be here under its other identifier.
+        dupe = duplicate(fields)
+        if dupe:
+            return self._json(dupe)
+        new_id = db.create_item(t["id"], fields, collection_id=coll)
         if not new_id:
             return self._fail(500, "Could not save")
-        return self._json({"status": "added", "isbn": isbn, "id": new_id,
+        return self._json({"status": "added", kind: ident, "id": new_id,
                            "title": fields.get("title", "(no title)"),
                            "creator": fields.get("author", ""),
                            "year": fields.get("year", "")})

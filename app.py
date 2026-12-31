@@ -1140,7 +1140,7 @@ class DetailPanel(tk.Frame):
         self._btn_save.set_enabled(False)
 
         # Web auto-fill button — only shown for lookup-capable types
-        # (book → ISBN, vinyl → MusicBrainz, video game → UPC).
+        # (book → ISBN / DOI, vinyl → MusicBrainz, video game → UPC).
         self._btn_lookup = FlatButton(
             self._header, "Lookup", command=self._do_lookup,
             kind="default", padx=10, pady=2,
@@ -1844,7 +1844,7 @@ class DetailPanel(tk.Frame):
         self._btn_save.set_enabled(True)
         self._schedule_suggestion_update()
 
-    # ── Web auto-fill (ISBN / MusicBrainz / UPC) ──────────────────────────────
+    # ── Web auto-fill (ISBN / DOI / MusicBrainz / UPC) ──────────────────────────────
 
     def _field_value(self, name):
         w = self._field_vars.get(name)
@@ -1876,13 +1876,14 @@ class DetailPanel(tk.Frame):
         # closure, built from plain values) runs on the worker.
         if bib == "book":
             isbn = self._field_value("isbn")
-            if not isbn:
+            doi = self._field_value("doi")
+            if not isbn and not doi:
                 messagebox.showinfo(
-                    "ISBN Lookup",
-                    "Type an ISBN into the ISBN field first, then click Lookup.",
+                    "ISBN / DOI Lookup",
+                    "Fill in the ISBN or DOI field first, then click Lookup.",
                     parent=self)
                 return
-            work = lambda: lookups.lookup_isbn(isbn)
+            work = lambda: lookups.lookup_book(isbn=isbn, doi=doi)
 
         elif bib == "vinyl":
             artist = self._field_value("artist")
@@ -2991,10 +2992,10 @@ class ImportBibDialog(tk.Toplevel):
         self.destroy()
 
 
-class IsbnEntryDialog(tk.Toplevel):
-    """Add book after book by ISBN without leaving the keyboard.
+class BookEntryDialog(tk.Toplevel):
+    """Add book after book by ISBN or DOI without leaving the keyboard.
 
-    Type or scan an ISBN and press Enter: the box clears straight away and the
+    Type, scan or paste one and press Enter: the box clears straight away and the
     lookup runs on its own thread, so the next barcode can go in while the
     previous one is still in flight.  Results come back through a queue and are
     filed into the collection as they land, so a shelf can be catalogued in one
@@ -3003,20 +3004,32 @@ class IsbnEntryDialog(tk.Toplevel):
 
     POLL_MS = 120
 
-    def __init__(self, parent, type_id, collection_id=None):
+    # What differs between the two; "field" is also the item field it goes in.
+    KINDS = {
+        "isbn": dict(
+            field="isbn", name="ISBN", width=20, column=125,
+            how="Scan a barcode or type an ISBN",
+            bad="Enter a 10- or 13-digit ISBN."),
+        "doi": dict(
+            field="doi", name="DOI", width=30, column=210,
+            how="Paste a DOI or a doi.org link",
+            bad="That isn’t a DOI — they look like 10.1017/9781139050494."),
+    }
+
+    def __init__(self, parent, type_id, collection_id=None, kind="isbn"):
         super().__init__(parent)
+        self._kind = self.KINDS[kind]
         self._type_id = type_id
         self._collection_id = collection_id
         self.added_ids = []          # item ids created here, in order
-        self._added_isbns = set()
-        self._failed = {}            # tree row id → ISBN, for the retry-as-stub
+        self._failed = {}            # tree row id → identifier, for the retry-as-stub
         self._pending = 0
         self._token = 0
         self._queue = queue.Queue()
         self._closing = False
         self._after_id = None
 
-        self.title("Add Books by ISBN")
+        self.title(f"Add Books by {self._kind['name']}")
         self.configure(bg=C["main"])
         self.geometry("780x480")
         self.minsize(560, 360)
@@ -3036,17 +3049,18 @@ class IsbnEntryDialog(tk.Toplevel):
     # ── Build ─────────────────────────────────────────────────────────────────
 
     def _build(self):
+        name = self._kind["name"]
         bar = tk.Frame(self, bg=C["toolbar"], pady=10)
         bar.pack(fill="x")
         tk.Frame(bar, bg=C["border"], height=1).pack(fill="x", side="bottom")
 
-        tk.Label(bar, text="ISBN:", bg=C["toolbar"], fg=C["text"],
+        tk.Label(bar, text=f"{name}:", bg=C["toolbar"], fg=C["text"],
                  font=_font(12, bold=True)).pack(side="left", padx=(14, 6))
 
-        self._isbn_var = tk.StringVar()
+        self._id_var = tk.StringVar()
         self._entry = tk.Entry(
-            bar, textvariable=self._isbn_var, font=_font(14, mono=True),
-            width=20, relief="flat", bd=0, highlightthickness=1,
+            bar, textvariable=self._id_var, font=_font(14, mono=True),
+            width=self._kind["width"], relief="flat", bd=0, highlightthickness=1,
             highlightbackground=C["btn_border"], highlightcolor=C["sel_bg"],
         )
         self._entry.pack(side="left", ipady=3)
@@ -3059,7 +3073,7 @@ class IsbnEntryDialog(tk.Toplevel):
 
         self._skip_dupes = tk.BooleanVar(value=True)
         tk.Checkbutton(
-            bar, text="Skip ISBNs already in the catalog",
+            bar, text="Skip books already in the catalog",
             variable=self._skip_dupes, bg=C["toolbar"], fg=C["subtext"],
             activebackground=C["toolbar"], activeforeground=C["text"],
             selectcolor=C["main"], font=_font(10), highlightthickness=0,
@@ -3067,10 +3081,10 @@ class IsbnEntryDialog(tk.Toplevel):
 
         tk.Label(
             self,
-            text="Scan a barcode or type an ISBN, then press Enter — the box "
+            text=f"{self._kind['how']}, then press Enter — the box "
                  "clears immediately so you can keep going while each lookup "
                  "finishes.  Double-click a line that came back empty to file "
-                 "it with just its ISBN and fill the rest in by hand.",
+                 f"it with just its {name} and fill the rest in by hand.",
             bg=C["main"], fg=C["subtext"], font=_font(9),
             justify="left", wraplength=740,
         ).pack(anchor="w", padx=14, pady=(8, 6))
@@ -3078,12 +3092,12 @@ class IsbnEntryDialog(tk.Toplevel):
         wrap = tk.Frame(self, bg=C["main"])
         wrap.pack(fill="both", expand=True, padx=14, pady=(0, 8))
 
-        cols = ("status", "isbn", "title", "author", "year")
+        cols = ("status", "ident", "title", "author", "year")
         self._tree = ttk.Treeview(wrap, columns=cols, show="headings",
                                   selectmode="browse", style="Items.Treeview")
         for cid, lbl, w, stretch in (
             ("status", "Status", 140, False),
-            ("isbn",   "ISBN",   125, False),
+            ("ident",  name, self._kind["column"], False),
             ("title",  "Title",  300, True),
             ("author", "Author", 170, False),
             ("year",   "Year",    60, False),
@@ -3112,109 +3126,123 @@ class IsbnEntryDialog(tk.Toplevel):
     # ── Submit / lookup ───────────────────────────────────────────────────────
 
     def _submit(self):
-        isbn = _clean_isbn(self._isbn_var.get())
-        if len(isbn) not in (10, 13):
-            self._flash("Enter a 10- or 13-digit ISBN.", error=True)
+        ident = self._clean(self._id_var.get())
+        if not ident:
+            self._flash(self._kind["bad"], error=True)
             self._entry.selection_range(0, "end")
             self._entry.focus_set()
             return
 
         # Clear first: the next barcode can land while this one is resolving.
-        self._isbn_var.set("")
+        self._id_var.set("")
         self._entry.focus_set()
 
-        if self._is_duplicate(isbn):
+        if self._is_duplicate({self._kind["field"]: ident}):
             self._token += 1
             self._tree.insert(
                 "", 0, iid=f"r{self._token}",
-                values=("Already in catalog", isbn, "", "", ""), tags=("dupe",))
+                values=("Already in catalog", ident, "", "", ""), tags=("dupe",))
             self._refresh_status()
             return
 
         self._token += 1
         iid = f"r{self._token}"
         self._tree.insert("", 0, iid=iid,
-                          values=("Looking up…", isbn, "", "", ""),
+                          values=("Looking up…", ident, "", "", ""),
                           tags=("waiting",))
         self._pending += 1
         self._refresh_status()
-        threading.Thread(target=self._worker, args=(iid, isbn),
+        threading.Thread(target=self._worker, args=(iid, ident),
                          daemon=True).start()
 
-    def _worker(self, iid, isbn):
+    def _worker(self, iid, ident):
         """Runs off the main thread; every reply goes back through the queue."""
         import lookups
+        look_up = (lookups.lookup_doi if self._kind["field"] == "doi"
+                   else lookups.lookup_isbn)
         try:
-            self._queue.put((iid, isbn, lookups.lookup_isbn(isbn), None))
+            self._queue.put((iid, ident, look_up(ident), None))
         except Exception as exc:  # noqa: BLE001 - LookupError or anything else
-            self._queue.put((iid, isbn, None, str(exc)))
+            self._queue.put((iid, ident, None, str(exc)))
 
     def _drain(self):
         if self._closing:
             return
         try:
             while True:
-                iid, isbn, fields, err = self._queue.get_nowait()
+                iid, ident, fields, err = self._queue.get_nowait()
                 self._pending = max(0, self._pending - 1)
                 if fields:
-                    self._file_item(iid, isbn, fields)
+                    self._file_item(iid, ident, fields)
                 else:
-                    self._failed[iid] = isbn
+                    self._failed[iid] = ident
                     self._tree.item(
                         iid, tags=("failed",),
-                        values=("Not found", isbn,
+                        values=("Not added", ident,
                                 err or "No match online", "", ""))
         except queue.Empty:
             pass
         self._refresh_status()
         self._after_id = self.after(self.POLL_MS, self._drain)
 
-    def _file_item(self, iid, isbn, fields):
+    def _file_item(self, iid, ident, fields):
         fields = dict(fields)
-        fields.setdefault("isbn", isbn)
+        fields.setdefault(self._kind["field"], ident)
+        # The record may name a book that is already here under its other
+        # identifier, or that was entered twice before the first came back.
+        if self._is_duplicate(fields):
+            self._tree.item(iid, tags=("dupe",), values=(
+                "Already in catalog", ident, fields.get("title", ""),
+                fields.get("author", ""), fields.get("year", "")))
+            return
         item_id = db.create_item(self._type_id, fields,
                                  collection_id=self._collection_id)
         if not item_id:
             self._tree.item(iid, tags=("failed",),
-                            values=("Could not save", isbn, "", "", ""))
+                            values=("Could not save", ident, "", "", ""))
             return
         self.added_ids.append(item_id)
-        self._added_isbns.add(isbn)
         self._tree.item(iid, tags=("added",), values=(
-            "Added", isbn, fields.get("title", ""),
+            "Added", ident, fields.get("title", ""),
             fields.get("author", ""), fields.get("year", "")))
 
     def _on_double_click(self, _e):
-        """A failed line can still be filed with just its ISBN."""
+        """A failed line can still be filed with just its identifier."""
         iid = self._tree.focus()
-        isbn = self._failed.get(iid)
-        if not isbn:
+        ident = self._failed.get(iid)
+        if not ident:
             return
-        item_id = db.create_item(self._type_id, {"isbn": isbn},
+        item_id = db.create_item(self._type_id, {self._kind["field"]: ident},
                                  collection_id=self._collection_id)
         if not item_id:
             return
         self._failed.pop(iid, None)
         self.added_ids.append(item_id)
-        self._added_isbns.add(isbn)
         self._tree.item(iid, tags=("added",),
-                        values=("Added (ISBN only)", isbn, "", "", ""))
+                        values=(f"Added ({self._kind['name']} only)", ident, "", "", ""))
         self._refresh_status()
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
-    def _is_duplicate(self, isbn):
+    def _clean(self, raw):
+        """The identifier in its standard form, or "" if it isn't one."""
+        if self._kind["field"] == "doi":
+            import lookups
+            return lookups.clean_doi(raw)
+        ident = _clean_isbn(raw)
+        return ident if len(ident) in (10, 13) else ""
+
+    def _is_duplicate(self, fields):
+        """Whether a book with the same ISBN or DOI is already here."""
         if not self._skip_dupes.get():
             return False
-        if isbn in self._added_isbns:
-            return True
+        import lookups
+        ids = lookups.book_ids(fields)
         try:
-            for it in db.get_items(type_id=self._type_id, query=isbn):
-                if _clean_isbn((it.get("fields") or {}).get("isbn", "")) == isbn:
-                    return True
+            return any(ids & lookups.book_ids(it["fields"])
+                       for it in db.get_items(type_id=self._type_id))
         except Exception:  # noqa: BLE001 - a failed check must not block adding
-            pass
-        return False
+            return False
 
     def _refresh_status(self):
         if self._closing:
@@ -3246,7 +3274,7 @@ class NewItemDialog(tk.Toplevel):
         super().__init__(parent)
         self.app = app
         self.result = None
-        self.mode = "manual"     # "manual" (blank form) or "isbn" (rapid add)
+        self.mode = "manual"     # "manual" (blank form), or rapid add by "isbn" / "doi"
         self.title("New Item — Choose Type")
         self.configure(bg=C["main"])
         self.resizable(False, False)
@@ -3270,8 +3298,8 @@ class NewItemDialog(tk.Toplevel):
         ).pack(padx=24, pady=(20, 4))
         tk.Label(
             self, text="Click a category to open a blank entry form.  "
-                       "“Book (ISBN Lookup)” files books one after another "
-                       "straight from their barcodes.  "
+                       "“ISBN Lookup” and “DOI Lookup” file books one after "
+                       "another, details filled in.  "
                        "Custom categories show a × to remove them.",
             bg=C["main"], fg=C["subtext"], font=_font(10),
             justify="center", wraplength=520,
@@ -3293,18 +3321,19 @@ class NewItemDialog(tk.Toplevel):
         for w in self._grid_holder.winfo_children():
             w.destroy()
 
-        # One cell per item type, plus the ISBN shortcut right after the Book
-        # tile so both ways of adding a book sit side by side.
+        # One cell per item type, plus the lookup shortcuts right after the
+        # Book tile so every way of adding a book sits side by side.
         cells = []
         for t in db.get_all_types():
             cells.append(lambda p, t=t: self._make_tile(p, t))
             if (t.get("bib_key") or "").lower() == "book":
-                cells.append(
-                    lambda p, t=t: self._make_action_tile(
-                        p, "Book\n(ISBN Lookup)",
-                        lambda tid=t["id"], bib=t["bib_key"]: self._pick_isbn(tid, bib),
+                for kind, name in (("isbn", "ISBN"), ("doi", "DOI")):
+                    cells.append(
+                        lambda p, t=t, kind=kind, name=name: self._make_action_tile(
+                            p, f"Book\n({name} Lookup)",
+                            lambda: self._pick(t["id"], t["bib_key"], kind),
+                        )
                     )
-                )
         cells.append(self._make_add_tile)
 
         cols = 4
@@ -3445,13 +3474,8 @@ class NewItemDialog(tk.Toplevel):
         self.destroy()
         self.app._manage_types()
 
-    def _pick(self, type_id, bib_key):
-        self.mode = "manual"
-        self.result = (type_id, bib_key)
-        self.destroy()
-
-    def _pick_isbn(self, type_id, bib_key):
-        self.mode = "isbn"
+    def _pick(self, type_id, bib_key, mode="manual"):
+        self.mode = mode
         self.result = (type_id, bib_key)
         self.destroy()
 
@@ -4327,7 +4351,10 @@ class CollectorCatalogApp:
         mb.add_cascade(label="File", menu=fm)
         fm.add_command(label="New Item\t⌘N", command=self._new_item_here)
         fm.add_command(label="New Item (Choose Category)…", command=self._new_item)
-        fm.add_command(label="Add Books by ISBN…", command=self._new_books_by_isbn)
+        fm.add_command(label="Add Books by ISBN…",
+                       command=lambda: self._new_books_by("isbn"))
+        fm.add_command(label="Add Books by DOI…",
+                       command=lambda: self._new_books_by("doi"))
         fm.add_command(label="Phone Access…", command=self._phone_access)
         fm.add_command(label="New Collection", command=self._new_collection)
         fm.add_separator()
@@ -4641,11 +4668,11 @@ class CollectorCatalogApp:
         cid = self.sidebar.get_current_collection_id()
         coll_id = None if cid == -1 else cid
 
-        # Step 2: the ISBN tile opens the rapid add-by-barcode loop.  The
+        # Step 2: the ISBN and DOI tiles open the rapid add loop.  The
         # plain Book tile goes straight to the blank form, as asked — no
         # lookup dialog in the way.
-        if dlg.mode == "isbn":
-            self._add_books_by_isbn(type_id, coll_id)
+        if dlg.mode != "manual":
+            self._add_books_by(dlg.mode, type_id, coll_id)
             return
 
         # Step 3: create the blank item and open it for editing.
@@ -4698,21 +4725,21 @@ class CollectorCatalogApp:
             n = len(self.item_list._items)
             self._status_var.set(f"{n} item{'s' if n != 1 else ''}")
 
-    def _new_books_by_isbn(self):
-        """File → Add Books by ISBN: straight into the loop, no type picker."""
+    def _new_books_by(self, kind):
+        """File → Add Books by ISBN / DOI: straight into the loop, no type picker."""
         t = db.get_type_by_bib_key("book")
         if not t:
             messagebox.showinfo(
-                "Add Books by ISBN",
+                f"Add Books by {kind.upper()}",
                 "No “Book” category exists in this catalog.",
                 parent=self.root)
             return
         cid = self.sidebar.get_current_collection_id()
-        self._add_books_by_isbn(t["id"], None if cid == -1 else cid)
+        self._add_books_by(kind, t["id"], None if cid == -1 else cid)
 
-    def _add_books_by_isbn(self, type_id, coll_id):
-        """Add books back to back by ISBN, then land on the last one added."""
-        dlg = IsbnEntryDialog(self.root, type_id, coll_id)
+    def _add_books_by(self, kind, type_id, coll_id):
+        """Add books back to back by ISBN or DOI, then land on the last one added."""
+        dlg = BookEntryDialog(self.root, type_id, coll_id, kind=kind)
         self.root.wait_window(dlg)
         if not dlg.added_ids:
             return

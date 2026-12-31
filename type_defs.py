@@ -15,6 +15,7 @@ BUILTIN_TYPES = [
             {"name": "address",   "label": "Place",       "type": "text"},
             {"name": "edition",   "label": "Edition",     "type": "text"},
             {"name": "isbn",      "label": "ISBN",        "type": "text"},
+            {"name": "doi",       "label": "DOI",         "type": "text"},
             {"name": "pages",     "label": "Pages",       "type": "text"},
             {"name": "language",  "label": "Language",    "type": "text"},
             {"name": "series",    "label": "Series",      "type": "text"},
