@@ -1,6 +1,7 @@
 # Builds the Mac and Windows installers and tests each one by installing it and
-# running its --self-test.  Runs on every push; on a version tag the installers
-# also go on a draft GitHub release, to be published once it looks right.
+# running its --self-test.  Runs on every push.  On a version tag, or when run by
+# hand from the Actions tab, the installers also go on a draft GitHub release,
+# to be published once it looks right.
 name: Build
 
 on:
@@ -101,19 +102,20 @@ jobs:
 
   draft-release:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
-            --title "Collector Catalog $GITHUB_REF_NAME" \
-            --notes "See the README for how to install."
+          # Publishing the draft creates the tag if it isn't there already.
+          TAG="v$(tr -d '[:space:]' < VERSION)"
+          gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" \
+            --title "Collector Catalog $TAG" --notes-file RELEASE_NOTES.md

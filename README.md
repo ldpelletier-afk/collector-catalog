@@ -102,12 +102,10 @@ get past Gatekeeper (the build isn't signed/notarized).
 
 ### Releasing
 
-Update `VERSION`, then push a matching tag. GitHub builds the installers, runs
-`--self-test` inside each installed app, and puts them on a draft release:
-
-```sh
-git tag v0.2.0 && git push origin v0.2.0
-```
+Update `VERSION` and `RELEASE_NOTES.md`, push, then run **Build** from the
+repository's Actions tab (or push a matching tag, e.g. `v0.2.0`). GitHub builds
+the installers, runs `--self-test` inside each installed app, and puts them on a
+draft release to publish.
 
 ## Notes
 
