@@ -4260,11 +4260,10 @@ class CollectorCatalogApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Collector Catalog")
-        # Smaller on a small screen, leaving room for the title bar and Dock: a
-        # window that doesn't fit isn't put back properly after full screen.
-        self.root.geometry(
-            f"{min(1200, self.root.winfo_screenwidth() - 40)}x"
-            f"{min(740, self.root.winfo_screenheight() - 140)}")
+        # Smaller on a small screen, leaving room for the title bar and Dock.
+        opening_size = (f"{min(1200, self.root.winfo_screenwidth() - 40)}x"
+                        f"{min(740, self.root.winfo_screenheight() - 140)}")
+        self.root.geometry(opening_size)
         self.root.minsize(880, 560)   # below this the three panels can't coexist
         self.root.configure(bg=C["main"])
         if sys.platform == "darwin":
@@ -4288,7 +4287,9 @@ class CollectorCatalogApp:
         self._current_tag = None
         self._search_query = ""
         self._fullscreen_var = tk.BooleanVar(value=False)
-        self._normal_geometry = ""   # size to restore after _fs_by_hand
+        # Where the window was before full screen, once it has been anywhere.
+        self._normal_geometry = opening_size
+        self._fs_restore = False     # check it comes back to that
         self._fs_by_hand = False     # we filled the screen, not the OS
         self._fs_asked = 0.0         # when full screen was last requested
         self._fs_after = None
@@ -5338,7 +5339,8 @@ class CollectorCatalogApp:
 
     def _set_fullscreen(self, on):
         on = bool(on)
-        if on and not self._fs_by_hand:
+        if (on and not self._fs_by_hand and self.root.winfo_viewable()
+                and not self._os_fullscreen()):
             self._normal_geometry = self.root.geometry()
         self._fs_asked = time.monotonic()
         try:
@@ -5365,9 +5367,11 @@ class CollectorCatalogApp:
         if on:
             self._status_var.set("Full screen — press Esc to leave")
             self._grip.pack_forget()
+            self._fs_restore = True
         else:
             self._grip.pack(side="right", anchor="se")
             self._update_phone_status()    # or the item count, if it's off
+            self._sync_fullscreen_soon()
 
     def _verify_fullscreen(self):
         """Fill the screen by hand if the OS ignored the request.
@@ -5389,7 +5393,8 @@ class CollectorCatalogApp:
         self._fs_after = self.root.after(delay, self._sync_fullscreen)
 
     def _sync_fullscreen(self):
-        """Notice full screen changing without us, e.g. the green button."""
+        """Notice full screen changing without us, e.g. the green button, and
+        make sure the window has its old size back once it is over."""
         self._fs_after = None
         if self._fs_by_hand:
             return
@@ -5399,6 +5404,14 @@ class CollectorCatalogApp:
         actual = self._os_fullscreen()
         if actual != self._is_fullscreen():
             self._show_fullscreen(actual)
+        elif not actual:
+            now, before = self.root.geometry(), self._normal_geometry
+            if self._fs_restore and now.split("+")[0] != before.split("+")[0]:
+                # macOS can hand it back at the minimum size instead.
+                self.root.geometry(before)
+            else:
+                self._normal_geometry = now
+            self._fs_restore = False
 
     def _restore_fullscreen(self):
         """Re-enter full screen at launch if that's how the app was left."""
