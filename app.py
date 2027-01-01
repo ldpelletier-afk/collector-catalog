@@ -4260,7 +4260,11 @@ class CollectorCatalogApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Collector Catalog")
-        self.root.geometry("1200x740")
+        # Smaller on a small screen, leaving room for the title bar and Dock: a
+        # window that doesn't fit isn't put back properly after full screen.
+        self.root.geometry(
+            f"{min(1200, self.root.winfo_screenwidth() - 40)}x"
+            f"{min(740, self.root.winfo_screenheight() - 140)}")
         self.root.minsize(880, 560)   # below this the three panels can't coexist
         self.root.configure(bg=C["main"])
         if sys.platform == "darwin":
