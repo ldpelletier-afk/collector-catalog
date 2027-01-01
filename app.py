@@ -4300,8 +4300,11 @@ class CollectorCatalogApp:
         self.sidebar.refresh()
         self.load_items(collection_id=-1, tag_id=None)
 
-        # ⌘ on macOS, Ctrl elsewhere — the menu advertises both, so bind both.
-        for mod in ("Control", "Command"):
+        # ⌘ only on macOS: elsewhere Tk reads "Command" as another modifier,
+        # and on Windows that one is Num Lock, so plain typing would set
+        # these off.
+        mac = sys.platform == "darwin"
+        for mod in ("Control", "Command") if mac else ("Control",):
             self.root.bind(f"<{mod}-n>", lambda _e: self._new_item_here())
             self.root.bind(f"<{mod}-s>", lambda _e: self.detail.save_if_dirty())
             self.root.bind(f"<{mod}-f>", lambda _e: self._focus_search())
@@ -4309,7 +4312,8 @@ class CollectorCatalogApp:
         # Full screen: F11 everywhere, ⌃⌘F to match the macOS convention,
         # and Escape to get back out without hunting for the menu.
         self.root.bind("<F11>", self._toggle_fullscreen)
-        self.root.bind("<Control-Command-f>", self._toggle_fullscreen)
+        if mac:
+            self.root.bind("<Control-Command-f>", self._toggle_fullscreen)
         self.root.bind("<Escape>", self._exit_fullscreen)
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_quit)
@@ -4346,10 +4350,12 @@ class CollectorCatalogApp:
         mb = tk.Menu(self.root)
         self.root.configure(menu=mb)
 
+        key = "⌘" if sys.platform == "darwin" else "Ctrl+"
+
         # File
         fm = tk.Menu(mb, tearoff=0)
         mb.add_cascade(label="File", menu=fm)
-        fm.add_command(label="New Item\t⌘N", command=self._new_item_here)
+        fm.add_command(label=f"New Item\t{key}N", command=self._new_item_here)
         fm.add_command(label="New Item (Choose Category)…", command=self._new_item)
         fm.add_command(label="Add Books by ISBN…",
                        command=lambda: self._new_books_by("isbn"))
@@ -4364,7 +4370,7 @@ class CollectorCatalogApp:
         fm.add_command(label="Import PriceCharting…", command=self._import_pricecharting)
         fm.add_command(label="Import Discogs…",       command=self._import_discogs)
         fm.add_separator()
-        fm.add_command(label="Quit\t⌘Q", command=self.on_quit)
+        fm.add_command(label=f"Quit\t{key}Q", command=self.on_quit)
 
         # Edit
         em = tk.Menu(mb, tearoff=0)
@@ -4372,7 +4378,7 @@ class CollectorCatalogApp:
         em.add_command(label="Delete Selected\tDel", command=self.delete_selected)
         em.add_command(label="Duplicate Selected", command=self.duplicate_selected)
         em.add_separator()
-        em.add_command(label="Find\t⌘F", command=self._focus_search)
+        em.add_command(label=f"Find\t{key}F", command=self._focus_search)
 
         # View
         vm = tk.Menu(mb, tearoff=0)

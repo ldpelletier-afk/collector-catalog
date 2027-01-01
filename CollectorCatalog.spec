@@ -10,6 +10,7 @@ from pathlib import Path
 
 block_cipher = None
 HERE = Path(SPECPATH).resolve()
+VERSION = (HERE / "VERSION").read_text().strip()
 
 # Include the project's Python sources alongside the bundle so type_defs etc.
 # are reachable at runtime.
@@ -29,6 +30,7 @@ a = Analysis(
         "artwork_catalog",
         "comic_catalog",
         "vinyl_catalog",
+        "music_catalog",
         "camera_catalog",
         "type_defs",
         "bib_io",
@@ -40,6 +42,7 @@ a = Analysis(
         "phone_server",
         "phone_ui",
         "phone_scanner",
+        "selftest",
     ],
     hookspath=[],
     runtime_hooks=[],
@@ -87,8 +90,8 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName":               "Collector Catalog",
             "CFBundleDisplayName":        "Collector Catalog",
-            "CFBundleShortVersionString": "0.1.0",
-            "CFBundleVersion":            "0.1.0",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion":            VERSION,
             "NSHighResolutionCapable":    True,
             "LSMinimumSystemVersion":     "11.0",
             "NSHumanReadableCopyright":   "© 2026 Dimitri Pelletier",

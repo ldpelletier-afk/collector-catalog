@@ -1,0 +1,119 @@
+# Builds the Mac and Windows installers and tests each one by installing it and
+# running its --self-test.  Runs on every push; on a version tag the installers
+# also go on a draft GitHub release, to be published once it looks right.
+name: Build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: mac_apple-silicon }
+          - { os: macos-15-intel, name: mac_intel }
+          - { os: windows-latest, name: windows }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Check the tag matches VERSION
+        run: |
+          V=$(tr -d '[:space:]' < VERSION)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$V" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match VERSION $V"; exit 1
+          fi
+          echo "V=$V" >> "$GITHUB_ENV"
+
+      - run: pip install pyinstaller Pillow certifi
+      - run: python -m PyInstaller CollectorCatalog.spec --noconfirm --log-level WARN
+
+      - name: Package and install (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          DMG="dist/CollectorCatalog_${V}_${{ matrix.name }}.dmg"
+          mkdir stage
+          ditto "dist/Collector Catalog.app" "stage/Collector Catalog.app"
+          ln -s /Applications stage/Applications
+          # hdiutil sometimes reports "Resource busy" on these machines.
+          for i in 1 2 3 4 5; do
+            hdiutil create -volname "Collector Catalog" -srcfolder stage \
+              -ov -format UDZO "$DMG" && break
+            sleep 5
+          done
+          hdiutil attach "$DMG" -mountpoint "$RUNNER_TEMP/dmg" -nobrowse
+          ditto "$RUNNER_TEMP/dmg/Collector Catalog.app" "/Applications/Collector Catalog.app"
+          codesign --verify --deep --strict "/Applications/Collector Catalog.app"
+          echo "EXE=/Applications/Collector Catalog.app/Contents/MacOS/CollectorCatalog" >> "$GITHUB_ENV"
+
+      - name: Package and install (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Qp "/DVersion=$env:V" installer.iss
+          if ($LASTEXITCODE) { exit 1 }
+          $dir = "$env:RUNNER_TEMP\installed"
+          $p = Start-Process -Wait -PassThru "dist\CollectorCatalog_${env:V}_windows_setup.exe" `
+            "/VERYSILENT","/SUPPRESSMSGBOXES","/DIR=`"$dir`""
+          if ($p.ExitCode) { exit 1 }
+          "EXE=$dir\CollectorCatalog.exe" >> $env:GITHUB_ENV
+
+      - name: Self-test the installed app
+        run: |
+          # Out of the source folder, so it can only use what was packaged.
+          cd "$RUNNER_TEMP"
+          CODE=0; "$EXE" --self-test result.txt || CODE=$?
+          [ -f result.txt ] || { echo "::error::The app did not run (exit $CODE)"; exit 1; }
+          cat result.txt
+          # As an annotation too, so the outcome can be read without the log.
+          TEXT=$(python -c "print(open('result.txt',encoding='utf-8').read().replace('%','%25').replace('\n','%0A'))")
+          [ $CODE = 0 ] && LEVEL=notice || LEVEL=error
+          echo "::$LEVEL title=Self-test on ${{ matrix.name }}::$TEXT"
+          exit $CODE
+        env:
+          PYTHONIOENCODING: utf-8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            dist/*.dmg
+            dist/*_setup.exe
+          if-no-files-found: error
+
+  draft-release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "Collector Catalog $GITHUB_REF_NAME" \
+            --notes "See the README for how to install."

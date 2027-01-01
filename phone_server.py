@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import secrets
 import socket
 import threading
@@ -361,7 +362,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows this would let a second copy of the app take over the port.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, addr, handler, state):
         self.state = state

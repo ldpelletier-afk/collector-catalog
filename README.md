@@ -6,6 +6,25 @@ coins, stamps, cameras, and music media. Zotero-inspired three-panel layout
 import/export so your catalog round-trips with Zotero/JabRef, and online
 lookups to auto-fill item details from an ISBN, DOI, barcode, or catalog number.
 
+## Install (just want to use it)
+
+Download from the latest
+[release](https://github.com/ldpelletier-afk/collector-catalog/releases/latest).
+
+**Mac** — get the `.dmg` for your chip (Apple menu → About This Mac: "Apple
+M…" is *apple-silicon*, otherwise *intel*), open it, and drag Collector Catalog
+to Applications. It isn't signed with an Apple Developer ID, so macOS blocks
+the first launch: open **System Settings → Privacy & Security** and click
+**Open Anyway**, or run
+`xattr -cr "/Applications/Collector Catalog.app"` in Terminal.
+
+**Windows 10/11** — run the `_windows_setup.exe`. If "Windows protected your
+PC" appears, click **More info → Run anyway**. To use phone access, allow it
+through the firewall when Windows asks.
+
+Your catalog is kept in `.collector_catalog` in your home folder, separate from
+the app, so installing a new version over an old one keeps everything.
+
 ## Lookup sources
 
 - **Books by ISBN** — Open Library (free, no key), Penguin Random House API (fallback)
@@ -80,6 +99,15 @@ same Wi-Fi out; **New PIN** revokes every phone that was paired before.
 Produces `dist/Collector Catalog.app` on macOS (or `dist/CollectorCatalog/`
 elsewhere) via PyInstaller. On first launch on macOS, right-click → Open to
 get past Gatekeeper (the build isn't signed/notarized).
+
+### Releasing
+
+Update `VERSION`, then push a matching tag. GitHub builds the installers, runs
+`--self-test` inside each installed app, and puts them on a draft release:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
 
 ## Notes
 

@@ -40,7 +40,7 @@ rm -rf build dist
 
 echo "→ Installing build dependencies"
 PYBIN="python3"
-if ! python3 -m pip install --quiet --upgrade pyinstaller Pillow 2>/dev/null; then
+if ! python3 -m pip install --quiet --upgrade pyinstaller Pillow certifi 2>/dev/null; then
     # Homebrew and Debian mark their Python "externally managed" (PEP 668),
     # so pip refuses to install into it.  Build from a local venv instead —
     # it inherits the same stdlib, tkinter included.
@@ -48,7 +48,7 @@ if ! python3 -m pip install --quiet --upgrade pyinstaller Pillow 2>/dev/null; th
     python3 -m venv .venv-build
     PYBIN="$HERE/.venv-build/bin/python"
     "$PYBIN" -m pip install --quiet --upgrade pip
-    "$PYBIN" -m pip install --quiet --upgrade pyinstaller Pillow
+    "$PYBIN" -m pip install --quiet --upgrade pyinstaller Pillow certifi
 fi
 
 echo "→ Building bundle with PyInstaller"
